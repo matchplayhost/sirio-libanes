@@ -1,0 +1,327 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum Role {
+  PLANEJADOR
+  COORDENADOR
+  ENGENHEIRO
+  FINANCEIRO
+  ADMIN
+}
+
+enum Complexidade {
+  ALTA
+  MEDIA
+  BAIXA
+}
+
+enum SlaType {
+  PADRAO
+  PERSONALIZADO
+}
+
+enum ProjectStatus {
+  PLANEJAMENTO
+  EM_PROJETOS
+  EM_OBRAS
+  CONCLUIDO
+  CANCELADO
+}
+
+enum AreaType {
+  PLANEJAMENTO
+  PROJETOS
+  OBRAS
+  REGULATORIOS
+  FINANCEIRO
+}
+
+enum MacroStepStatus {
+  NAO_INICIADO
+  EM_ANDAMENTO
+  CONCLUIDO
+  ATRASADO
+}
+
+enum TapStatus {
+  PENDENTE
+  ENTREGUE
+}
+
+enum MeasurementType {
+  OBRA
+  FORNECEDOR
+}
+
+enum MeasurementStatus {
+  PENDENTE
+  PREENCHIDA
+  ENVIADA
+  APROVADA
+  CONTESTADA
+}
+
+enum BaselineType {
+  FISICA
+  FINANCEIRA
+}
+
+enum WBSItemType {
+  SUMARIO
+  ATIVIDADE
+}
+
+// ─────────────────────────────────────────────
+// USER
+// ─────────────────────────────────────────────
+
+model User {
+  id        String   @id @default(cuid())
+  nome      String
+  email     String   @unique
+  role      Role
+  ativo     Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projectsCreated Project[]     @relation("CreatedBy")
+  projectAreas    ProjectArea[] @relation("AreaResponsavel")
+  macroStepsOwned MacroStep[]   @relation("MacroResponsavel")
+}
+
+// ─────────────────────────────────────────────
+// PROJECT — entidade central da cascata
+// ─────────────────────────────────────────────
+
+model Project {
+  id              String        @id @default(cuid())
+  numero          String        @unique
+  nome            String
+  unidade         String
+  centroCusto     String
+  capexClass      String
+  glpi            String?
+  complexidade    Complexidade
+  slaType         SlaType
+  status          ProjectStatus @default(PLANEJAMENTO)
+  dataInicio      DateTime      @default(now())
+  dataFimPrevista DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  criadoPorId String
+  criadoPor   User   @relation("CreatedBy", fields: [criadoPorId], references: [id])
+
+  macroSteps   MacroStep[]
+  projectAreas ProjectArea[]
+
+  @@index([status])
+  @@index([numero])
+}
+
+// ─────────────────────────────────────────────
+// PROJECT AREA — instância do projeto por área
+// ─────────────────────────────────────────────
+
+model ProjectArea {
+  id         String    @id @default(cuid())
+  area       AreaType
+  tapStatus  TapStatus @default(PENDENTE)
+  dataAceite DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  projectId     String
+  project       Project @relation(fields: [projectId], references: [id])
+  responsavelId String?
+  responsavel   User?   @relation("AreaResponsavel", fields: [responsavelId], references: [id])
+
+  macroSteps   MacroStep[]
+  wbs          WBS?
+  measurements Measurement[]
+  baselines    Baseline[]
+
+  @@unique([projectId, area])
+  @@index([projectId])
+}
+
+// ─────────────────────────────────────────────
+// MACRO STEP
+// null projectAreaId = etapa geral do Planejamento (8 fases)
+// preenchido         = etapa específica da área
+// ─────────────────────────────────────────────
+
+model MacroStep {
+  id          String          @id @default(cuid())
+  nome        String
+  ordem       Int
+  duracaoDias Int
+  dataInicio  DateTime
+  dataFim     DateTime
+  percentual  Float           @default(0)
+  status      MacroStepStatus @default(NAO_INICIADO)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  projectId     String
+  project       Project      @relation(fields: [projectId], references: [id])
+  projectAreaId String?
+  projectArea   ProjectArea? @relation(fields: [projectAreaId], references: [id])
+  responsavelId String?
+  responsavel   User?        @relation("MacroResponsavel", fields: [responsavelId], references: [id])
+
+  @@index([projectId])
+  @@index([projectAreaId])
+}
+
+// ─────────────────────────────────────────────
+// WBS — estrutura analítica da obra (Fase futura)
+// ─────────────────────────────────────────────
+
+model WBS {
+  id        String   @id @default(cuid())
+  nome      String
+  versao    String   @default("1.0")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projectAreaId String      @unique
+  projectArea   ProjectArea @relation(fields: [projectAreaId], references: [id])
+
+  items WBSItem[]
+}
+
+model WBSItem {
+  id         String      @id @default(cuid())
+  codigo     String
+  descricao  String
+  tipo       WBSItemType
+  unidade    String?
+  quantidade Decimal?    @db.Decimal(15, 4)
+  valorUnit  Decimal?    @db.Decimal(15, 2)
+  peso       Decimal?    @db.Decimal(5, 4)
+  dataInicio DateTime?
+  dataFim    DateTime?
+  percentual Float       @default(0)
+  ordem      Int
+
+  wbsId    String
+  wbs      WBS       @relation(fields: [wbsId], references: [id])
+  parentId String?
+  parent   WBSItem?  @relation("WBSHierarchy", fields: [parentId], references: [id])
+  children WBSItem[] @relation("WBSHierarchy")
+
+  measurementItems MeasurementItem[]
+
+  @@index([wbsId])
+  @@index([parentId])
+}
+
+// ─────────────────────────────────────────────
+// BASELINE — snapshot congelado (Fase futura)
+// ─────────────────────────────────────────────
+
+model Baseline {
+  id         String       @id @default(cuid())
+  tipo       BaselineType
+  aprovadaEm DateTime?
+  dadosJson  Json
+  createdAt  DateTime     @default(now())
+
+  projectAreaId String
+  projectArea   ProjectArea @relation(fields: [projectAreaId], references: [id])
+
+  @@index([projectAreaId])
+}
+
+// ─────────────────────────────────────────────
+// SUPPLIER (Fase futura)
+// ─────────────────────────────────────────────
+
+model Supplier {
+  id        String   @id @default(cuid())
+  nome      String
+  cnpj      String   @unique
+  contato   String?
+  email     String?
+  ativo     Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  measurements Measurement[]
+  photoReports PhotoReport[]
+}
+
+// ─────────────────────────────────────────────
+// MEASUREMENT (Fase futura)
+// ─────────────────────────────────────────────
+
+model Measurement {
+  id            String            @id @default(cuid())
+  numero        String            @unique
+  tipo          MeasurementType
+  periodoInicio DateTime
+  periodoFim    DateTime
+  valorPrevisto Decimal           @db.Decimal(15, 2)
+  valorAprovado Decimal?          @db.Decimal(15, 2)
+  status        MeasurementStatus @default(PENDENTE)
+  observacoes   String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  projectAreaId String
+  projectArea   ProjectArea @relation(fields: [projectAreaId], references: [id])
+  supplierId    String?
+  supplier      Supplier?   @relation(fields: [supplierId], references: [id])
+
+  items        MeasurementItem[]
+  photoReports PhotoReport[]
+
+  @@index([projectAreaId])
+  @@index([supplierId])
+}
+
+model MeasurementItem {
+  id                  String   @id @default(cuid())
+  quantidadePrevista  Decimal  @db.Decimal(15, 4)
+  quantidadeRealizada Decimal? @db.Decimal(15, 4)
+  valorPrevisto       Decimal  @db.Decimal(15, 2)
+  valorRealizado      Decimal? @db.Decimal(15, 2)
+  percentualFisico    Float    @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  measurementId String
+  measurement   Measurement @relation(fields: [measurementId], references: [id])
+  wbsItemId     String
+  wbsItem       WBSItem     @relation(fields: [wbsItemId], references: [id])
+
+  @@unique([measurementId, wbsItemId])
+  @@index([measurementId])
+}
+
+model PhotoReport {
+  id         String   @id @default(cuid())
+  periodo    String
+  quantFotos Int      @default(0)
+  fotosJson  Json     @default("[]")
+  status     String   @default("PENDENTE")
+  createdAt  DateTime @default(now())
+
+  measurementId String?
+  measurement   Measurement? @relation(fields: [measurementId], references: [id])
+  supplierId    String?
+  supplier      Supplier?    @relation(fields: [supplierId], references: [id])
+
+  @@index([measurementId])
+}
